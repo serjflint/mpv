@@ -643,6 +643,7 @@ static void draw_osd(struct vo *vo)
         p->osd_cache = mp_draw_sub_alloc(p, vo->global);
 
     struct sub_bitmap_list *sbs = osd_render(vo->osd, *res, pts, 0,
+                                             OSD_RENDER_PRESENTATION,
                                              mp_draw_sub_formats);
 
     struct mp_rect act_rc[1], mod_rc[64];

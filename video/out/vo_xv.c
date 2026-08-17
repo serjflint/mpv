@@ -724,7 +724,9 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
     }
 
     struct mp_osd_res res = osd_res_from_image_params(vo->params);
-    osd_draw_on_image(vo->osd, res, frame->current ? frame->current->pts : 0, 0, &xv_buffer);
+    osd_draw_on_image(vo->osd, res,
+                      frame->current ? frame->current->pts : 0, 0,
+                      OSD_RENDER_PRESENTATION, &xv_buffer);
 
     if (frame->current != ctx->original_image)
         ctx->original_image = frame->current;

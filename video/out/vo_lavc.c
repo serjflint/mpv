@@ -188,7 +188,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *voframe)
     struct mp_image *mpi = voframe->frames[0];
 
     struct mp_osd_res dim = osd_res_from_image_params(vo->params);
-    osd_draw_on_image(vo->osd, dim, mpi->pts, OSD_DRAW_SUB_ONLY, mpi);
+    osd_draw_on_image(vo->osd, dim, mpi->pts, OSD_DRAW_SUB_ONLY,
+                      OSD_RENDER_CAPTURE, mpi);
 
     if (vc->shutdown)
         goto done;

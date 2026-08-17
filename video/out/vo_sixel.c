@@ -434,7 +434,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
         .w = priv->width,
         .h = priv->height
     };
-    osd_draw_on_image(vo->osd, dim, mpi ? mpi->pts : 0, 0, priv->frame);
+    osd_draw_on_image(vo->osd, dim, mpi ? mpi->pts : 0, 0,
+                      OSD_RENDER_PRESENTATION, priv->frame);
 
     // Copy from mpv to RGB format as required by libsixel
     memcpy_pic(priv->buffer, priv->frame->planes[0], priv->width * depth,

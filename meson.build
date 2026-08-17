@@ -280,6 +280,35 @@ sources = files(
 
 # compiler stuff
 cc = meson.get_compiler('c')
+libass_layout = cc.links('''
+    #include <ass/ass.h>
+    #include <ass/ass_layout.h>
+    int main(void) {
+        ASS_LayoutRequest layout_request = {
+            .struct_size = sizeof(ASS_LayoutRequest),
+            .flags = ASS_LAYOUT_INCLUDE_OUTLINES,
+            .max_events = 1,
+            .max_text_bytes = 1,
+            .max_units = 1,
+            .max_outlines = 1,
+            .max_outline_points = 1,
+            .max_bitmap_pixels = 1,
+        };
+        ASS_RenderRequest request = {
+            .struct_size = sizeof(ASS_RenderRequest),
+            .layout = &layout_request,
+        };
+        ASS_RenderResult result = {.struct_size = sizeof(ASS_RenderResult)};
+        ASS_LayoutEvent event = {.has_duration = 0, .units = 0};
+        ASS_LayoutUnit unit = {.text_start = 0, .logical_bounds = {0}};
+        ASS_LayoutOutline outline = {.point_count = 0, .segment_count = 0};
+        if (event.units || unit.fill || outline.points)
+            return 1;
+        ass_render_frame2(0, &request, &result);
+        return 0;
+    }
+''', name: 'compatible libass subtitle layout API', dependencies: libass)
+features += {'libass-layout': libass_layout}
 
 flags = ['-D_FILE_OFFSET_BITS=64']
 flags_c = []

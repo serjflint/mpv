@@ -812,7 +812,8 @@ static void draw_osd(struct vo *vo)
         [SUBBITMAP_BGRA] = true,
     };
 
-    osd_draw(vo->osd, vc->osd_res, vc->osd_pts, 0, osdformats, draw_osd_cb, vo);
+    osd_draw(vo->osd, vc->osd_res, vc->osd_pts, 0,
+             OSD_RENDER_PRESENTATION, osdformats, draw_osd_cb, vo);
 }
 
 static int preinit(struct vo *vo)

@@ -43,6 +43,142 @@
 #include "video/mp_image.h"
 #include "video/mp_image_pool.h"
 
+static struct sub_layout *sub_layout_copy(void *parent,
+                                          const struct sub_layout *in);
+
+struct subtitle_layout_ref {
+    atomic_uint refcount;
+    struct sub_layout *layout;
+};
+
+static struct subtitle_layout_ref *subtitle_layout_ref_new(
+    const struct sub_layout *layout)
+{
+    struct subtitle_layout_ref *ref =
+        talloc_zero(NULL, struct subtitle_layout_ref);
+    atomic_init(&ref->refcount, 1);
+    ref->layout = sub_layout_copy(ref, layout);
+    if (!ref->layout) {
+        talloc_free(ref);
+        return NULL;
+    }
+    return ref;
+}
+
+static void subtitle_layout_ref_add(struct subtitle_layout_ref *ref)
+{
+    if (ref)
+        atomic_fetch_add_explicit(&ref->refcount, 1, memory_order_relaxed);
+}
+
+static void subtitle_layout_ref_release(struct subtitle_layout_ref *ref)
+{
+    if (ref && atomic_fetch_sub_explicit(&ref->refcount, 1,
+                                         memory_order_acq_rel) == 1)
+        talloc_free(ref);
+}
+
+static struct sub_layout *retained_subtitle_layout(struct osd_state *osd)
+{
+    return osd->subtitle_layout ? osd->subtitle_layout->layout : NULL;
+}
+
+static bool sub_layout_rect_equal(const struct sub_layout_rect *a,
+                                  const struct sub_layout_rect *b)
+{
+    return a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h;
+}
+
+static bool sub_layout_equal(const struct sub_layout *a,
+                             enum osd_render_origin a_origin,
+                             const struct sub_layout *b,
+                             enum osd_render_origin b_origin)
+{
+    if (a_origin != b_origin || a->unit_mode != b->unit_mode ||
+        strcmp(a->source_format, b->source_format) != 0 ||
+        a->space_w != b->space_w || a->space_h != b->space_h ||
+        a->space_mt != b->space_mt || a->space_mb != b->space_mb ||
+        a->space_ml != b->space_ml || a->space_mr != b->space_mr ||
+        a->space_display_par != b->space_display_par ||
+        a->num_events != b->num_events)
+        return false;
+
+    for (int n = 0; n < a->num_events; n++) {
+        const struct sub_layout_event *ae = &a->events[n];
+        const struct sub_layout_event *be = &b->events[n];
+        if (ae->text_length != be->text_length ||
+            (ae->text_length && memcmp(ae->text, be->text, ae->text_length)) ||
+            ae->start != be->start || ae->end != be->end ||
+            ae->has_bitmap_bounds != be->has_bitmap_bounds ||
+            !sub_layout_rect_equal(&ae->bitmap_bounds, &be->bitmap_bounds) ||
+            ae->num_units != be->num_units)
+            return false;
+
+        for (int c = 0; c < ae->num_units; c++) {
+            const struct sub_layout_unit *au = &ae->units[c];
+            const struct sub_layout_unit *bu = &be->units[c];
+            if (au->text_start != bu->text_start ||
+                au->text_end != bu->text_end || au->line != bu->line ||
+                !sub_layout_rect_equal(&au->logical_bounds,
+                                       &bu->logical_bounds) ||
+                au->num_ink_bounds != bu->num_ink_bounds)
+                return false;
+            for (int i = 0; i < au->num_ink_bounds; i++) {
+                if (!sub_layout_rect_equal(&au->ink_bounds[i],
+                                           &bu->ink_bounds[i]))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Caller holds osd->lock.
+static void publish_subtitle_layout(struct osd_state *osd,
+                                    const struct sub_layout *layout,
+                                    enum sub_layout_status status,
+                                    double video_pts,
+                                    enum osd_render_origin origin)
+{
+    if (!layout) {
+        bool changed = osd->subtitle_layout ||
+                       osd->subtitle_layout_status != status;
+        if (!changed)
+            return;
+        subtitle_layout_ref_release(osd->subtitle_layout);
+        osd->subtitle_layout = NULL;
+        osd->subtitle_layout_status = status;
+        atomic_fetch_add(&osd->subtitle_layout_revision, 1);
+        return;
+    }
+
+    if (osd->subtitle_layout &&
+        sub_layout_equal(osd->subtitle_layout->layout,
+                         osd->subtitle_layout_origin, layout, origin))
+        return;
+
+    struct subtitle_layout_ref *copy = subtitle_layout_ref_new(layout);
+    if (!copy)
+        return;
+    subtitle_layout_ref_release(osd->subtitle_layout);
+    osd->subtitle_layout = copy;
+    osd->subtitle_layout_video_pts = video_pts;
+    osd->subtitle_layout_origin = origin;
+    osd->subtitle_layout_status = SUB_LAYOUT_OK;
+    atomic_fetch_add(&osd->subtitle_layout_revision, 1);
+}
+
+// Caller holds osd->lock. Explicit state transitions must remain observable
+// even when there is no retained layout to clear.
+static void invalidate_subtitle_layout(struct osd_state *osd)
+{
+    uint64_t revision = atomic_load(&osd->subtitle_layout_revision);
+    publish_subtitle_layout(osd, NULL, SUB_LAYOUT_NONE, MP_NOPTS_VALUE,
+                            OSD_RENDER_PROBE);
+    if (atomic_load(&osd->subtitle_layout_revision) == revision)
+        atomic_fetch_add(&osd->subtitle_layout_revision, 1);
+}
+
 #define OPT_BASE_STRUCT struct osd_style_opts
 static const m_option_t style_opts[] = {
     {"font", OPT_STRING(font)},
@@ -193,6 +329,7 @@ void osd_free(struct osd_state *osd)
         return;
     osd_destroy_backend(osd);
     talloc_free(osd->objs[OSDTYPE_EXTERNAL2]->external2);
+    subtitle_layout_ref_release(osd->subtitle_layout);
     mp_mutex_destroy(&osd->lock);
     talloc_free(osd);
 }
@@ -212,11 +349,18 @@ void osd_set_text(struct osd_state *osd, const char *text)
     mp_mutex_unlock(&osd->lock);
 }
 
-void osd_set_sub(struct osd_state *osd, int index, struct dec_sub *dec_sub)
+void osd_set_sub(struct osd_state *osd, int index, struct dec_sub *dec_sub,
+                 int64_t playlist_entry_id, int track_id)
 {
     mp_mutex_lock(&osd->lock);
     if (index >= 0 && index < 2) {
         struct osd_object *obj = osd->objs[OSDTYPE_SUB + index];
+        if (index == 0 && obj->sub != dec_sub) {
+            osd->subtitle_decoder_generation++;
+            osd->subtitle_playlist_entry_id = playlist_entry_id;
+            osd->subtitle_track_id = track_id;
+            invalidate_subtitle_layout(osd);
+        }
         obj->sub = dec_sub;
         obj->vo_change_id += 1;
     }
@@ -237,6 +381,7 @@ void osd_set_render_subs_in_filter(struct osd_state *osd, bool s)
     mp_mutex_lock(&osd->lock);
     if (osd->render_subs_in_filter != s) {
         osd->render_subs_in_filter = s;
+        invalidate_subtitle_layout(osd);
 
         int change_id = 0;
         for (int n = 0; n < MAX_OSD_PARTS; n++)
@@ -306,6 +451,20 @@ static void check_obj_resize(struct osd_state *osd, struct mp_osd_res res,
 void osd_resize(struct osd_state *osd, struct mp_osd_res res)
 {
     mp_mutex_lock(&osd->lock);
+    if (osd->subtitle_layout) {
+        const struct sub_layout *layout = retained_subtitle_layout(osd);
+        struct mp_osd_res published = {
+            .w = layout->space_w,
+            .h = layout->space_h,
+            .mt = layout->space_mt,
+            .mb = layout->space_mb,
+            .ml = layout->space_ml,
+            .mr = layout->space_mr,
+            .display_par = layout->space_display_par,
+        };
+        if (!osd_res_equals(res, published))
+            invalidate_subtitle_layout(osd);
+    }
     int types[] = {OSDTYPE_OSD, OSDTYPE_EXTERNAL, OSDTYPE_EXTERNAL2, -1};
     for (int n = 0; types[n] >= 0; n++)
         check_obj_resize(osd, res, osd->objs[types[n]]);
@@ -361,6 +520,7 @@ static struct sub_bitmaps *render_object(struct osd_state *osd,
 // draw_flags is a bit field of OSD_DRAW_* constants
 struct sub_bitmap_list *osd_render(struct osd_state *osd, struct mp_osd_res res,
                                    double video_pts, int draw_flags,
+                                   enum osd_render_origin origin,
                                    const bool formats[SUBBITMAP_COUNT])
 {
     mp_mutex_lock(&osd->lock);
@@ -397,7 +557,25 @@ struct sub_bitmap_list *osd_render(struct osd_state *osd, struct mp_osd_res res,
         struct sub_bitmaps *imgs =
             render_object(osd, obj, res, video_pts, formats);
 
+        bool authoritative = origin == OSD_RENDER_PRESENTATION &&
+                             !osd->render_subs_in_filter;
         stats_time_end(osd->stats, stat_type_render);
+
+        bool accepted = imgs && (!imgs->num_parts || formats[imgs->format]);
+        if (n == OSDTYPE_SUB) {
+            if (authoritative) {
+                publish_subtitle_layout(
+                    osd, accepted ? imgs->layout : NULL,
+                    accepted ? imgs->layout_status : SUB_LAYOUT_NONE,
+                    video_pts, origin);
+            } else if (origin == OSD_RENDER_SUB_FILTER_PRESENTATION ||
+                       origin == OSD_RENDER_INTERMEDIATE ||
+                       origin == OSD_RENDER_STEREO) {
+                publish_subtitle_layout(
+                    osd, NULL, SUB_LAYOUT_UNSUPPORTED_RENDER_MODE,
+                                        MP_NOPTS_VALUE, origin);
+            }
+        }
 
         if (imgs && imgs->num_parts > 0) {
             if (formats[imgs->format]) {
@@ -426,12 +604,12 @@ struct sub_bitmap_list *osd_render(struct osd_state *osd, struct mp_osd_res res,
 
 // Warning: this function should be considered legacy. Use osd_render() instead.
 void osd_draw(struct osd_state *osd, struct mp_osd_res res,
-              double video_pts, int draw_flags,
+              double video_pts, int draw_flags, enum osd_render_origin origin,
               const bool formats[SUBBITMAP_COUNT],
               void (*cb)(void *ctx, struct sub_bitmaps *imgs), void *cb_ctx)
 {
     struct sub_bitmap_list *list =
-        osd_render(osd, res, video_pts, draw_flags, formats);
+        osd_render(osd, res, video_pts, draw_flags, origin, formats);
 
     stats_time_start(osd->stats, "draw");
 
@@ -446,9 +624,10 @@ void osd_draw(struct osd_state *osd, struct mp_osd_res res,
 // Calls mp_image_make_writeable() on the dest image if something is drawn.
 // draw_flags as in osd_render().
 void osd_draw_on_image(struct osd_state *osd, struct mp_osd_res res,
-                       double video_pts, int draw_flags, struct mp_image *dest)
+                       double video_pts, int draw_flags,
+                       enum osd_render_origin origin, struct mp_image *dest)
 {
-    osd_draw_on_image_p(osd, res, video_pts, draw_flags, NULL, dest);
+    osd_draw_on_image_p(osd, res, video_pts, draw_flags, origin, NULL, dest);
 }
 
 // Like osd_draw_on_image(), but if dest needs to be copied to make it
@@ -456,10 +635,12 @@ void osd_draw_on_image(struct osd_state *osd, struct mp_osd_res res,
 // optimization to reduce "real" image sized memory allocations.)
 void osd_draw_on_image_p(struct osd_state *osd, struct mp_osd_res res,
                          double video_pts, int draw_flags,
+                         enum osd_render_origin origin,
                          struct mp_image_pool *pool, struct mp_image *dest)
 {
     struct sub_bitmap_list *list =
-        osd_render(osd, res, video_pts, draw_flags, mp_draw_sub_formats);
+        osd_render(osd, res, video_pts, draw_flags, origin,
+                   mp_draw_sub_formats);
 
     if (!list->num_items) {
         talloc_free(list);
@@ -566,6 +747,97 @@ void osd_rescale_bitmaps(struct sub_bitmaps *imgs, int frame_w, int frame_h,
     }
 }
 
+static struct sub_layout *sub_layout_copy(void *parent,
+                                          const struct sub_layout *in)
+{
+    if (!in)
+        return NULL;
+
+    struct sub_layout *out = talloc(parent, struct sub_layout);
+    *out = *in;
+    out->source_format = talloc_strdup(out, in->source_format);
+    out->events = talloc_array(out, struct sub_layout_event, in->num_events);
+    for (int n = 0; n < in->num_events; n++) {
+        const struct sub_layout_event *src_event = &in->events[n];
+        struct sub_layout_event *dst_event = &out->events[n];
+        *dst_event = *src_event;
+        dst_event->text = talloc_strndup(out, src_event->text,
+                                        src_event->text_length);
+        dst_event->units = talloc_array(out, struct sub_layout_unit,
+                                           src_event->num_units);
+        for (int c = 0; c < src_event->num_units; c++) {
+            const struct sub_layout_unit *src_unit = &src_event->units[c];
+            struct sub_layout_unit *dst_unit = &dst_event->units[c];
+            *dst_unit = *src_unit;
+            dst_unit->ink_bounds = NULL;
+            if (src_unit->num_ink_bounds) {
+                dst_unit->ink_bounds = talloc_memdup(
+                    out, src_unit->ink_bounds,
+                    src_unit->num_ink_bounds * sizeof(src_unit->ink_bounds[0]));
+            }
+        }
+    }
+    return out;
+}
+
+uint64_t osd_get_subtitle_layout_revision(struct osd_state *osd)
+{
+    return atomic_load(&osd->subtitle_layout_revision);
+}
+
+static void subtitle_layout_snapshot_destroy(void *ptr)
+{
+    struct subtitle_layout_snapshot *snapshot = ptr;
+    subtitle_layout_ref_release(snapshot->layout_ref);
+}
+
+struct subtitle_layout_snapshot *osd_get_subtitle_layout_snapshot(
+    void *parent, struct osd_state *osd)
+{
+    mp_mutex_lock(&osd->lock);
+    struct subtitle_layout_snapshot *snapshot =
+        talloc(parent, struct subtitle_layout_snapshot);
+    *snapshot = (struct subtitle_layout_snapshot) {
+        .revision = atomic_load(&osd->subtitle_layout_revision),
+        .decoder_generation = osd->subtitle_decoder_generation,
+        .playlist_entry_id = osd->subtitle_playlist_entry_id,
+        .track_id = osd->subtitle_track_id,
+        .video_pts = osd->subtitle_layout_video_pts,
+        .origin = osd->subtitle_layout_origin,
+        .status = osd->subtitle_layout_status,
+        .layout = retained_subtitle_layout(osd),
+        .layout_ref = osd->subtitle_layout,
+    };
+    subtitle_layout_ref_add(snapshot->layout_ref);
+    mp_mutex_unlock(&osd->lock);
+    talloc_set_destructor(snapshot, subtitle_layout_snapshot_destroy);
+    return snapshot;
+}
+
+void osd_get_subtitle_layout_metadata(
+    struct osd_state *osd, struct subtitle_layout_snapshot *snapshot)
+{
+    mp_mutex_lock(&osd->lock);
+    *snapshot = (struct subtitle_layout_snapshot) {
+        .revision = atomic_load(&osd->subtitle_layout_revision),
+        .decoder_generation = osd->subtitle_decoder_generation,
+        .playlist_entry_id = osd->subtitle_playlist_entry_id,
+        .track_id = osd->subtitle_track_id,
+        .video_pts = osd->subtitle_layout_video_pts,
+        .origin = osd->subtitle_layout_origin,
+        .status = osd->subtitle_layout_status,
+        .layout = retained_subtitle_layout(osd),
+    };
+    mp_mutex_unlock(&osd->lock);
+}
+
+void osd_clear_subtitle_layout(struct osd_state *osd)
+{
+    mp_mutex_lock(&osd->lock);
+    invalidate_subtitle_layout(osd);
+    mp_mutex_unlock(&osd->lock);
+}
+
 // Copy *in and return a new allocation of it. Free with talloc_free(). This
 // will contain a refcounted copy of the image data.
 //
@@ -580,7 +852,8 @@ void osd_rescale_bitmaps(struct sub_bitmaps *imgs, int frame_w, int frame_h,
 struct sub_bitmaps *sub_bitmaps_copy(struct sub_bitmap_copy_cache **p_cache,
                                      struct sub_bitmaps *in)
 {
-    if (!in || !in->num_parts)
+    if (!in || (!in->num_parts && !in->layout &&
+                in->layout_status == SUB_LAYOUT_NONE))
         return NULL;
 
     struct sub_bitmaps *res = talloc(NULL, struct sub_bitmaps);
@@ -590,14 +863,19 @@ struct sub_bitmaps *sub_bitmaps_copy(struct sub_bitmap_copy_cache **p_cache,
 
     // The bitmaps being refcounted is essential for performance, and for
     // not invalidating in->parts[*].bitmap pointers.
-    mp_assert(in->packed && in->packed->bufs[0]);
+    mp_assert(!in->num_parts || (in->packed && in->packed->bufs[0]));
 
-    res->packed = mp_image_new_ref(res->packed);
-    talloc_steal(res, res->packed);
+    if (res->packed) {
+        res->packed = mp_image_new_ref(res->packed);
+        talloc_steal(res, res->packed);
+    }
 
     res->parts = NULL;
-    MP_RESIZE_ARRAY(res, res->parts, res->num_parts);
-    memcpy(res->parts, in->parts, sizeof(res->parts[0]) * res->num_parts);
+    if (res->num_parts) {
+        MP_RESIZE_ARRAY(res, res->parts, res->num_parts);
+        memcpy(res->parts, in->parts, sizeof(res->parts[0]) * res->num_parts);
+    }
+    res->layout = sub_layout_copy(res, in->layout);
 
     return res;
 }

@@ -330,11 +330,11 @@ static void add_osd(struct MPContext *mpctx, struct mp_image *image, int mode)
                             osd_res_from_image_params(&image->params);
     if (mode & MODE_SUBTITLES) {
         osd_draw_on_image(mpctx->osd, res, mpctx->video_pts,
-                          OSD_DRAW_SUB_ONLY, image);
+                          OSD_DRAW_SUB_ONLY, OSD_RENDER_CAPTURE, image);
     }
     if (mode & MODE_OSD) {
         osd_draw_on_image(mpctx->osd, res, mpctx->video_pts,
-                          OSD_DRAW_OSD_ONLY, image);
+                          OSD_DRAW_OSD_ONLY, OSD_RENDER_CAPTURE, image);
     }
 }
 

@@ -3126,7 +3126,12 @@ static void pass_draw_osd(struct gl_video *p, int osd_flags, int frame_flags,
     if ((osd_flags & OSD_DRAW_SUB_ONLY) && (osd_flags & OSD_DRAW_OSD_ONLY))
         return;
 
-    mpgl_osd_generate(p->osd, rect, pts, p->image_params.stereo3d, osd_flags);
+    enum osd_render_origin origin = frame_flags & RENDER_FRAME_CAPTURE
+                                  ? OSD_RENDER_CAPTURE
+                                  : cms ? OSD_RENDER_PRESENTATION
+                                        : OSD_RENDER_INTERMEDIATE;
+    mpgl_osd_generate(p->osd, rect, pts, p->image_params.stereo3d,
+                      osd_flags, origin);
 
     timer_pool_start(p->osd_timer);
     for (int n = 0; n < MAX_OSD_PARTS; n++) {
@@ -3669,6 +3674,11 @@ done:
     pass_report_performance(p);
 }
 
+static void gl_video_resize_internal(struct gl_video *p,
+                                     struct mp_rect *src, struct mp_rect *dst,
+                                     struct mp_osd_res *osd,
+                                     bool authoritative);
+
 void gl_video_screenshot(struct gl_video *p, struct vo_frame *frame,
                          struct voctrl_screenshot *args)
 {
@@ -3716,7 +3726,7 @@ void gl_video_screenshot(struct gl_video *p, struct vo_frame *frame,
             .w = mp_rect_w(dst),
             .h = mp_rect_h(dst),
         };
-        gl_video_resize(p, &src, &dst, &osd);
+        gl_video_resize_internal(p, &src, &dst, &osd, false);
     }
 
     gl_video_reset_surfaces(p);
@@ -3753,6 +3763,7 @@ void gl_video_screenshot(struct gl_video *p, struct vo_frame *frame,
         flags |= RENDER_FRAME_OSD;
     if (args->scaled)
         flags |= RENDER_SCREEN_COLOR;
+    flags |= RENDER_FRAME_CAPTURE;
     gl_video_render_frame(p, nframe, &(struct ra_fbo){target}, flags);
 
     res = mp_image_alloc(mpfmt, params.w, params.h);
@@ -3774,7 +3785,7 @@ void gl_video_screenshot(struct gl_video *p, struct vo_frame *frame,
 done:
     talloc_free(nframe);
     ra_tex_free(p->ra, &target);
-    gl_video_resize(p, &old_src, &old_dst, &old_osd);
+    gl_video_resize_internal(p, &old_src, &old_dst, &old_osd, false);
     gl_video_reset_surfaces(p);
     if (!ok)
         TA_FREEP(&res);
@@ -3799,9 +3810,10 @@ bool gl_video_check_osd_change(struct gl_video *p, struct mp_osd_res *res,
     return p->osd ? mpgl_osd_check_change(p->osd, res, pts) : false;
 }
 
-void gl_video_resize(struct gl_video *p,
-                     struct mp_rect *src, struct mp_rect *dst,
-                     struct mp_osd_res *osd)
+static void gl_video_resize_internal(struct gl_video *p,
+                                     struct mp_rect *src, struct mp_rect *dst,
+                                     struct mp_osd_res *osd,
+                                     bool authoritative)
 {
     if (mp_rect_equals(&p->src_rect, src) &&
         mp_rect_equals(&p->dst_rect, dst) &&
@@ -3815,7 +3827,15 @@ void gl_video_resize(struct gl_video *p,
     gl_video_reset_surfaces(p);
 
     if (p->osd)
-        mpgl_osd_resize(p->osd, p->osd_rect, p->image_params.stereo3d);
+        mpgl_osd_resize(p->osd, p->osd_rect, p->image_params.stereo3d,
+                        authoritative);
+}
+
+void gl_video_resize(struct gl_video *p,
+                     struct mp_rect *src, struct mp_rect *dst,
+                     struct mp_osd_res *osd)
+{
+    gl_video_resize_internal(p, src, dst, osd, true);
 }
 
 static void frame_perf_data(struct pass_info pass[], struct mp_frame_perf *out)

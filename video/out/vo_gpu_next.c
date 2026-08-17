@@ -316,15 +316,19 @@ static struct mp_image *get_image(struct vo *vo, int imgfmt, int w, int h,
 static void update_overlays(struct vo *vo, struct mp_osd_res res,
                             int flags, enum pl_overlay_coords coords,
                             struct osd_state *state, struct pl_frame *frame,
-                            struct mp_image *src, int stereo_mode, float ref_luma)
+                            struct mp_image *src, int stereo_mode,
+                            float ref_luma, enum osd_render_origin origin)
 {
     struct priv *p = vo->priv;
     double pts = src ? src->pts : 0;
     int div[2];
     mp_get_3d_side_by_side(stereo_mode, div);
+    if (div[0] > 1 || div[1] > 1)
+        origin = OSD_RENDER_STEREO;
     res.w /= div[0];
     res.h /= div[1];
-    struct sub_bitmap_list *subs = osd_render(vo->osd, res, pts, flags, mp_draw_sub_formats);
+    struct sub_bitmap_list *subs = osd_render(vo->osd, res, pts, flags, origin,
+                                              mp_draw_sub_formats);
 
     frame->overlays = state->overlays;
     frame->num_overlays = 0;
@@ -1514,8 +1518,10 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
     stats_time_start(p->stats, "osd-update");
     update_overlays(vo, p->osd_res,
                     (frame->current && opts->blend_subs) ? OSD_DRAW_OSD_ONLY : 0,
-                    PL_OVERLAY_COORDS_DST_FRAME, &p->osd_state, &target, frame->current,
-                    frame->current ? frame->current->params.stereo3d : 0, get_ref_luma(p));
+                    PL_OVERLAY_COORDS_DST_FRAME, &p->osd_state, &target,
+                    frame->current,
+                    frame->current ? frame->current->params.stereo3d : 0,
+                    get_ref_luma(p), OSD_RENDER_PRESENTATION);
     stats_time_end(p->stats, "osd-update");
     apply_crop(&target, p->dst, swframe.fbo->params.w, swframe.fbo->params.h);
     update_tm_viz(&pars->color_map_params, &target);
@@ -1591,7 +1597,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
                     stats_time_start(p->stats, "osd-blend-update");
                     update_overlays(vo, res, OSD_DRAW_SUB_ONLY,
                                     rel, &fp->subs, image, mpi,
-                                    mpi->params.stereo3d, get_ref_luma(p));
+                                    mpi->params.stereo3d, get_ref_luma(p),
+                                    OSD_RENDER_INTERMEDIATE);
                     stats_time_end(p->stats, "osd-blend-update");
                     fp->osd_sync = p->osd_sync;
                 }
@@ -1940,12 +1947,12 @@ static void video_screenshot(struct vo *vo, struct voctrl_screenshot *args)
             ? PL_OVERLAY_COORDS_SRC_CROP : PL_OVERLAY_COORDS_DST_CROP;
         update_overlays(vo, res, osd_flags,
                         rel, &fp->subs, &image, mpi,
-                        mpi->params.stereo3d, 0);
+                        mpi->params.stereo3d, 0, OSD_RENDER_CAPTURE);
     } else {
         // Disable overlays when blend_subs is disabled
         update_overlays(vo, osd, osd_flags, PL_OVERLAY_COORDS_DST_FRAME,
                         &p->osd_state, &target, mpi,
-                        mpi->params.stereo3d, 0);
+                        mpi->params.stereo3d, 0, OSD_RENDER_CAPTURE);
         image.num_overlays = 0;
     }
 

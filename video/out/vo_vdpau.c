@@ -690,7 +690,8 @@ static void draw_osd(struct vo *vo)
     };
 
     double pts = vc->current_image ? vc->current_image->pts : 0;
-    osd_draw(vo->osd, vc->osd_rect, pts, 0, formats, draw_osd_cb, vo);
+    osd_draw(vo->osd, vc->osd_rect, pts, 0, OSD_RENDER_PRESENTATION,
+             formats, draw_osd_cb, vo);
 }
 
 static int update_presentation_queue_status(struct vo *vo)
