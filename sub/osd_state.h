@@ -83,6 +83,15 @@ struct osd_state {
     struct stats_ctx *stats;
 
     struct mp_draw_sub_cache *draw_cache;
+
+    struct subtitle_layout_ref *subtitle_layout;
+    atomic_uint_fast64_t subtitle_layout_revision;
+    uint64_t subtitle_decoder_generation;
+    int64_t subtitle_playlist_entry_id;
+    int subtitle_track_id;
+    double subtitle_layout_video_pts;
+    enum osd_render_origin subtitle_layout_origin;
+    enum sub_layout_status subtitle_layout_status;
 };
 
 // defined in osd_libass.c

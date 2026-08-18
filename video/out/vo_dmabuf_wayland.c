@@ -562,7 +562,9 @@ static bool draw_osd(struct vo *vo, struct mp_image *cur, double pts)
     struct mp_osd_res *res = &p->screen_osd_res;
     bool draw = false;
 
-    struct sub_bitmap_list *sbs = osd_render(vo->osd, *res, pts, 0, mp_draw_sub_formats);
+    struct sub_bitmap_list *sbs = osd_render(vo->osd, *res, pts, 0,
+                                             OSD_RENDER_PRESENTATION,
+                                             mp_draw_sub_formats);
 
     if (!sbs)
         return draw;

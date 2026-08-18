@@ -316,14 +316,21 @@ static void set_res(struct mpgl_osd *ctx, struct mp_osd_res res, int stereo_mode
 }
 
 void mpgl_osd_generate(struct mpgl_osd *ctx, struct mp_osd_res res, double pts,
-                       int stereo_mode, int draw_flags)
+                       int stereo_mode, int draw_flags,
+                       enum osd_render_origin origin)
 {
     for (int n = 0; n < MAX_OSD_PARTS; n++)
         ctx->parts[n]->num_subparts = 0;
 
     set_res(ctx, res, stereo_mode);
 
-    osd_draw(ctx->osd, ctx->osd_res, pts, draw_flags, ctx->formats, gen_osd_cb, ctx);
+    int div[2];
+    mp_get_3d_side_by_side(stereo_mode, div);
+    if (div[0] > 1 || div[1] > 1)
+        origin = OSD_RENDER_STEREO;
+
+    osd_draw(ctx->osd, ctx->osd_res, pts, draw_flags, origin,
+             ctx->formats, gen_osd_cb, ctx);
     ctx->stereo_mode = stereo_mode;
 
     // Parts going away does not necessarily result in gen_osd_cb() being called
@@ -337,16 +344,18 @@ void mpgl_osd_generate(struct mpgl_osd *ctx, struct mp_osd_res res, double pts,
 }
 
 // See osd_resize() for remarks. This function is an optional optimization too.
-void mpgl_osd_resize(struct mpgl_osd *ctx, struct mp_osd_res res, int stereo_mode)
+void mpgl_osd_resize(struct mpgl_osd *ctx, struct mp_osd_res res,
+                     int stereo_mode, bool authoritative)
 {
     set_res(ctx, res, stereo_mode);
-    osd_resize(ctx->osd, ctx->osd_res);
+    if (authoritative)
+        osd_resize(ctx->osd, ctx->osd_res);
 }
 
 bool mpgl_osd_check_change(struct mpgl_osd *ctx, struct mp_osd_res *res,
                            double pts)
 {
     ctx->change_flag = false;
-    mpgl_osd_generate(ctx, *res, pts, 0, 0);
+    mpgl_osd_generate(ctx, *res, pts, 0, 0, OSD_RENDER_PRESENTATION);
     return ctx->change_flag;
 }

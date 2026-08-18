@@ -581,6 +581,14 @@ bool sub_is_secondary_visible(struct dec_sub *sub)
     return ret;
 }
 
+bool sub_uses_libass(struct dec_sub *sub)
+{
+    mp_mutex_lock(&sub->lock);
+    bool uses_libass = sub->sd && sub->sd->driver == &sd_ass;
+    mp_mutex_unlock(&sub->lock);
+    return uses_libass;
+}
+
 static int sub_line_cmp(const void *a, const void *b)
 {
     const struct sub_line *la = a, *lb = b;

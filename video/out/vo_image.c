@@ -102,7 +102,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
     p->current = frame->current;
 
     struct mp_osd_res dim = osd_res_from_image_params(vo->params);
-    osd_draw_on_image(vo->osd, dim, frame->current->pts, OSD_DRAW_SUB_ONLY, p->current);
+    osd_draw_on_image(vo->osd, dim, frame->current->pts, OSD_DRAW_SUB_ONLY,
+                      OSD_RENDER_CAPTURE, p->current);
 
 done:
     return VO_TRUE;

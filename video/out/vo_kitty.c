@@ -320,7 +320,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
     }
 
     struct mp_osd_res res = { .w = p->width, .h = p->height, .display_par = p->display_par };
-    osd_draw_on_image(vo->osd, res, mpi ? mpi->pts : 0, 0, p->frame);
+    osd_draw_on_image(vo->osd, res, mpi ? mpi->pts : 0, 0,
+                      OSD_RENDER_PRESENTATION, p->frame);
 
 
     if (p->opts.use_shm && !create_shm(vo))

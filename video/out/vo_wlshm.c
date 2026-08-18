@@ -282,10 +282,12 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
             mp_image_clear(&buf->mpi, 0, dst_rc.y0, dst_rc.x0, dst_rc.y1);
         if (buf->mpi.w > dst_rc.x1)
             mp_image_clear(&buf->mpi, dst_rc.x1, dst_rc.y0, buf->mpi.w, dst_rc.y1);
-        osd_draw_on_image(vo->osd, p->osd, src->pts, 0, &buf->mpi);
+        osd_draw_on_image(vo->osd, p->osd, src->pts, 0,
+                          OSD_RENDER_PRESENTATION, &buf->mpi);
     } else {
         mp_image_clear(&buf->mpi, 0, 0, buf->mpi.w, buf->mpi.h);
-        osd_draw_on_image(vo->osd, p->osd, 0, 0, &buf->mpi);
+        osd_draw_on_image(vo->osd, p->osd, 0, 0,
+                          OSD_RENDER_PRESENTATION, &buf->mpi);
     }
     wl_surface_attach(wl->surface, buf->buffer, 0, 0);
 

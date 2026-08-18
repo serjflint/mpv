@@ -184,7 +184,8 @@ static int render(struct render_backend *ctx, mpv_render_param *params,
     }
 
     if (p->osd)
-        osd_draw_on_image(p->osd, p->osd_rc, img ? img->pts : 0, 0, &wrap_img);
+        osd_draw_on_image(p->osd, p->osd_rc, img ? img->pts : 0, 0,
+                          OSD_RENDER_PRESENTATION, &wrap_img);
 
     return 0;
 }

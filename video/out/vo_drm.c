@@ -232,10 +232,12 @@ static void draw_image(struct vo *vo, mp_image_t *mpi, struct framebuffer *buf)
             mp_image_clear(p->cur_frame, p->dst.x1, p->dst.y0, p->cur_frame->w, p->dst.y1);
 
             mp_sws_scale(p->sws, p->cur_frame_cropped, &src);
-            osd_draw_on_image(vo->osd, p->osd, src.pts, 0, p->cur_frame);
+            osd_draw_on_image(vo->osd, p->osd, src.pts, 0,
+                              OSD_RENDER_PRESENTATION, p->cur_frame);
         } else {
             mp_image_clear(p->cur_frame, 0, 0, p->cur_frame->w, p->cur_frame->h);
-            osd_draw_on_image(vo->osd, p->osd, 0, 0, p->cur_frame);
+            osd_draw_on_image(vo->osd, p->osd, 0, 0,
+                              OSD_RENDER_PRESENTATION, p->cur_frame);
         }
 
         memcpy_pic(buf->map, p->cur_frame->planes[0],

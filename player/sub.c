@@ -15,24 +15,22 @@
  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stddef.h>
-#include <stdbool.h>
+#include <assert.h>
 #include <inttypes.h>
 #include <math.h>
-#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
 
-#include "mpv_talloc.h"
-
-#include "common/msg.h"
-#include "options/options.h"
 #include "common/common.h"
-
+#include "common/msg.h"
+#include "common/playlist.h"
+#include "core.h"
+#include "demux/demux.h"
+#include "mpv_talloc.h"
+#include "options/options.h"
 #include "stream/stream.h"
 #include "sub/dec_sub.h"
-#include "demux/demux.h"
 #include "video/mp_image.h"
-
-#include "core.h"
 
 // 0: primary sub, 1: secondary sub, -1: not selected
 static int get_order(struct MPContext *mpctx, struct track *track)
@@ -79,7 +77,9 @@ void uninit_sub(struct MPContext *mpctx, struct track *track)
         sub_select(track->d_sub, false);
         if (order >= 0) {
             term_osd_set_subs(mpctx, NULL, order);
-            osd_set_sub(mpctx->osd, order, NULL);
+            osd_set_sub(mpctx->osd, order, NULL,
+                        mpctx->playing ? mpctx->playing->id : -1,
+                        track->user_tid);
         }
         sub_destroy(track->d_sub);
         track->d_sub = NULL;
@@ -229,7 +229,9 @@ void reinit_sub(struct MPContext *mpctx, struct track *track)
 
     sub_select(track->d_sub, true);
     int order = get_order(mpctx, track);
-    osd_set_sub(mpctx->osd, order, track->d_sub);
+    osd_set_sub(mpctx->osd, order, track->d_sub,
+                mpctx->playing ? mpctx->playing->id : -1,
+                track->user_tid);
 
     // When paused we have to wait for packets to be available.
     // Retry on a timeout until we get a packet. If still not successful,

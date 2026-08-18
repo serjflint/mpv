@@ -383,6 +383,8 @@ static void mp_seek(MPContext *mpctx, struct seek_params seek)
         return;
     }
 
+    osd_clear_subtitle_layout(mpctx->osd);
+
     mpctx->play_dir = play_dir;
 
     // Seek external, extra files too:
@@ -455,6 +457,7 @@ void queue_seek(struct MPContext *mpctx, enum seek_type type, double amount,
                 enum seek_precision exact, int flags)
 {
     struct seek_params *seek = &mpctx->seek;
+    osd_clear_subtitle_layout(mpctx->osd);
 
     mp_wakeup_core(mpctx);
 

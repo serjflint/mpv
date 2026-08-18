@@ -15,31 +15,48 @@
  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdlib.h>
 #include <assert.h>
-#include <string.h>
-#include <math.h>
 #include <limits.h>
-
-#include <libavutil/common.h>
-#include <ass/ass.h>
-
-#include "mpv_talloc.h"
+#include <math.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "config.h"
+
+#include <ass/ass.h>
+#if HAVE_LIBASS_LAYOUT
+#include <ass/ass_layout.h>
+#endif
+#include <libavutil/common.h>
+
+#include "ass_mp.h"
+#include "common/common.h"
+#include "common/msg.h"
+#include "dec_sub.h"
+#include "demux/demux.h"
+#include "demux/packet_pool.h"
+#include "mpv_talloc.h"
 #include "options/m_config.h"
 #include "options/options.h"
 #include "options/path.h"
-#include "common/common.h"
-#include "common/msg.h"
-#include "demux/demux.h"
-#include "demux/packet_pool.h"
-#include "video/csputils.h"
-#include "video/mp_image.h"
-#include "dec_sub.h"
-#include "ass_mp.h"
 #include "packer.h"
 #include "sd.h"
+#include "video/csputils.h"
+#include "video/mp_image.h"
+
+#define UNKNOWN_DURATION (INT_MAX / 1000)
+
+#if HAVE_LIBASS_LAYOUT
+#define ASS_FIELD_END(type, field) \
+    (offsetof(type, field) + sizeof(((type *)0)->field))
+
+static bool is_unknown_duration(long long duration)
+{
+    // Conversion can round the seconds sentinel back to either value.
+    return duration >= UNKNOWN_DURATION * 1000LL;
+}
+#endif
 
 struct sd_ass_priv {
     struct ass_library *ass_library;
@@ -68,6 +85,174 @@ struct seen_packet {
     double pts;
     int animated; // -1 is unknown
 };
+
+#if HAVE_LIBASS_LAYOUT
+static bool layout_format_supported(struct sd *sd)
+{
+    return sd->codec && (!strcmp(sd->codec->codec, "ass") ||
+                         !strcmp(sd->codec->codec, "subrip"));
+}
+
+static bool layout_account(size_t *total, size_t count, size_t size)
+{
+    if (count > (SUB_LAYOUT_MAX_RETAINED_BYTES - *total) / size)
+        return false;
+    *total += count * size;
+    return true;
+}
+
+static struct sub_layout *build_sub_layout(const ASS_Layout *source,
+                                           struct mp_osd_res dim,
+                                           long long subtitle_ts,
+                                           const char *source_format,
+                                           enum sub_layout_status *status)
+{
+    *status = SUB_LAYOUT_COPY_REJECTED;
+    struct sub_layout *layout = NULL;
+    if (!source ||
+        source->struct_size < ASS_FIELD_END(ASS_Layout, events) ||
+        !source->events ||
+        (source->unit_mode != ASS_LAYOUT_UNIT_SIMPLE_SCALAR &&
+         source->unit_mode != ASS_LAYOUT_UNIT_SHAPING_CLUSTER))
+        return NULL;
+
+    int num_events = 0;
+    for (ASS_LayoutEvent *event = source->events; event; event = event->next) {
+        if (++num_events > SUB_LAYOUT_MAX_EVENTS)
+            goto limit;
+    }
+
+    size_t total = sizeof(struct sub_layout);
+    const char *format = source_format ? source_format : "unknown";
+    if (!layout_account(&total, num_events, sizeof(struct sub_layout_event)) ||
+        !layout_account(&total, strlen(format) + 1, 1))
+        goto limit;
+
+    layout = talloc_zero(NULL, struct sub_layout);
+    layout->unit_mode = source->unit_mode ==
+                        ASS_LAYOUT_UNIT_SIMPLE_SCALAR
+                      ? SUB_LAYOUT_UNIT_SIMPLE_SCALAR
+                      : SUB_LAYOUT_UNIT_HARFBUZZ_CLUSTER;
+    layout->source_format = talloc_strdup(layout, format);
+    layout->subtitle_pts = subtitle_ts / 1000.0;
+    layout->space_w = dim.w;
+    layout->space_h = dim.h;
+    layout->space_mt = dim.mt;
+    layout->space_mb = dim.mb;
+    layout->space_ml = dim.ml;
+    layout->space_mr = dim.mr;
+    layout->space_display_par = dim.display_par;
+    layout->events = talloc_zero_array(layout, struct sub_layout_event,
+                                       num_events);
+    layout->num_events = num_events;
+
+    int event_index = 0;
+    int total_units = 0;
+    int total_ink_bounds = 0;
+    for (ASS_LayoutEvent *src_event = source->events;
+         src_event; src_event = src_event->next) {
+        if (src_event->struct_size < ASS_FIELD_END(ASS_LayoutEvent, next) ||
+            !src_event->text)
+            goto fail;
+        if (!layout_account(&total, src_event->text_length + 1, 1))
+            goto limit;
+
+        struct sub_layout_event *event = &layout->events[event_index++];
+        event->text = talloc_strndup(layout, src_event->text,
+                                    src_event->text_length);
+        event->text_length = src_event->text_length;
+        event->start = src_event->start_ms / 1000.0;
+        event->end = !src_event->has_duration ||
+                     is_unknown_duration(src_event->duration_ms)
+                   ? MP_NOPTS_VALUE
+                   : (src_event->start_ms + src_event->duration_ms) /
+                     1000.0;
+        event->bitmap_bounds = (struct sub_layout_rect) {
+            src_event->bitmap_bounds.x, src_event->bitmap_bounds.y,
+            src_event->bitmap_bounds.w, src_event->bitmap_bounds.h,
+        };
+        event->has_bitmap_bounds = src_event->has_bitmap_bounds;
+
+        int num_units = 0;
+        for (ASS_LayoutUnit *unit = src_event->units;
+             unit; unit = unit->next) {
+            if (++num_units > SUB_LAYOUT_MAX_UNITS - total_units)
+                goto limit;
+        }
+        total_units += num_units;
+        if (!layout_account(&total, num_units, sizeof(struct sub_layout_unit)))
+            goto limit;
+        event->units = talloc_zero_array(layout, struct sub_layout_unit,
+                                         num_units);
+        event->num_units = num_units;
+
+        int unit_index = 0;
+        for (ASS_LayoutUnit *src_unit = src_event->units;
+             src_unit; src_unit = src_unit->next) {
+            if (src_unit->struct_size < ASS_FIELD_END(ASS_LayoutUnit, next) ||
+                src_unit->text_start >= src_unit->text_end ||
+                src_unit->text_end > event->text_length)
+                goto fail;
+
+            struct sub_layout_unit *unit = &event->units[unit_index++];
+            unit->text_start = src_unit->text_start;
+            unit->text_end = src_unit->text_end;
+            unit->line = src_unit->line;
+            unit->logical_bounds = (struct sub_layout_rect) {
+                src_unit->logical_bounds.x, src_unit->logical_bounds.y,
+                src_unit->logical_bounds.w, src_unit->logical_bounds.h,
+            };
+
+            int num_outlines = 0;
+            for (ASS_LayoutOutline *outline = src_unit->fill;
+                 outline; outline = outline->next) {
+                if (outline->struct_size <
+                    ASS_FIELD_END(ASS_LayoutOutline, next))
+                    goto fail;
+                if (outline->point_count &&
+                    ++num_outlines >
+                        SUB_LAYOUT_MAX_INK_BOUNDS - total_ink_bounds)
+                    goto limit;
+            }
+            total_ink_bounds += num_outlines;
+            if (!layout_account(&total, num_outlines,
+                                sizeof(struct sub_layout_rect)))
+                goto limit;
+            unit->ink_bounds = talloc_array(layout, struct sub_layout_rect,
+                                            num_outlines);
+
+            for (ASS_LayoutOutline *outline = src_unit->fill;
+                 outline; outline = outline->next) {
+                if (!outline->point_count)
+                    continue;
+                if (!outline->points)
+                    goto fail;
+                double x0 = INFINITY, y0 = INFINITY;
+                double x1 = -INFINITY, y1 = -INFINITY;
+                for (size_t p = 0; p < outline->point_count; p++) {
+                    double x = src_unit->pos.x + outline->points[p].x;
+                    double y = src_unit->pos.y + outline->points[p].y;
+                    x0 = fmin(x0, x); y0 = fmin(y0, y);
+                    x1 = fmax(x1, x); y1 = fmax(y1, y);
+                }
+                if (!isfinite(x0) || !isfinite(y0) ||
+                    !isfinite(x1) || !isfinite(y1))
+                    goto fail;
+                unit->ink_bounds[unit->num_ink_bounds++] =
+                    (struct sub_layout_rect) {x0, y0, x1 - x0, y1 - y0};
+            }
+        }
+    }
+    *status = SUB_LAYOUT_OK;
+    return layout;
+
+limit:
+    *status = SUB_LAYOUT_LIMIT_EXCEEDED;
+fail:
+    talloc_free(layout);
+    return NULL;
+}
+#endif
 
 #undef OPT_BASE_STRUCT
 #define OPT_BASE_STRUCT struct mp_sub_filter_opts
@@ -449,8 +634,6 @@ static bool check_packet_seen(struct sd *sd, struct demux_packet *packet)
     return false;
 }
 
-#define UNKNOWN_DURATION (INT_MAX / 1000)
-
 static void decode(struct sd *sd, struct demux_packet *packet)
 {
     struct sd_ass_priv *ctx = sd->priv;
@@ -735,6 +918,8 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
     ASS_Track *track = no_ass ? ctx->shadow_track : ctx->ass_track;
     ASS_Renderer *renderer = ctx->ass_renderer;
     struct sub_bitmaps *res = &(struct sub_bitmaps){0};
+    struct sub_layout *layout = NULL;
+    enum sub_layout_status layout_status = SUB_LAYOUT_NONE;
 
     // Always update the osd_res
     struct mp_osd_res old_osd = ctx->osd;
@@ -778,12 +963,70 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
         fill_plaintext(sd, pts);
 
     int changed;
-    ASS_Image *imgs = ass_render_frame(renderer, track, ts, &changed);
+    ASS_Image *imgs;
+    if (opts->subtitle_layout && sd->order == 0) {
+#if HAVE_LIBASS_LAYOUT
+        if (!layout_format_supported(sd)) {
+            imgs = ass_render_frame(renderer, track, ts, &changed);
+            layout_status = SUB_LAYOUT_UNSUPPORTED_FORMAT;
+        } else {
+            ASS_LayoutRequest limits = {
+                .struct_size = sizeof(limits),
+                .flags = ASS_LAYOUT_INCLUDE_OUTLINES,
+                .max_events = SUB_LAYOUT_MAX_EVENTS,
+                .max_text_bytes = SUB_LAYOUT_MAX_TEXT_BYTES,
+                .max_units = SUB_LAYOUT_MAX_UNITS,
+                .max_outlines = SUB_LAYOUT_MAX_OUTLINES,
+                .max_outline_points = SUB_LAYOUT_MAX_OUTLINE_POINTS,
+                .max_bitmap_pixels = SUB_LAYOUT_MAX_BITMAP_PIXELS,
+            };
+            ASS_RenderRequest request = {
+                .struct_size = sizeof(request),
+                .track = track,
+                .now_ms = ts,
+                .flags = ASS_RENDER_DETECT_CHANGE,
+                .layout = &limits,
+            };
+            const ASS_RenderResult *result = ass_render_frame2(renderer, &request);
+            if (!result) {
+                imgs = NULL;
+                changed = 2;
+                layout_status = SUB_LAYOUT_COLLECTION_FAILED;
+            } else {
+                imgs = result->images;
+                changed = result->change;
+                if (result->status != ASS_RENDER_OK) {
+                    layout_status = SUB_LAYOUT_COLLECTION_FAILED;
+                } else if (result->struct_size <
+                           ASS_FIELD_END(ASS_RenderResult, layout_status)) {
+                    layout_status = SUB_LAYOUT_UNSUPPORTED;
+                } else if (result->layout_status == ASS_LAYOUT_OK) {
+                    layout = build_sub_layout(result->layout, dim, ts,
+                                              sd->codec->codec, &layout_status);
+                } else if (result->layout_status == ASS_LAYOUT_EMPTY) {
+                    layout_status = SUB_LAYOUT_EMPTY;
+                } else if (result->layout_status == ASS_LAYOUT_LIMIT_EXCEEDED) {
+                    layout_status = SUB_LAYOUT_LIMIT_EXCEEDED;
+                } else {
+                    layout_status = SUB_LAYOUT_COLLECTION_FAILED;
+                }
+            }
+        }
+#else
+        imgs = ass_render_frame(renderer, track, ts, &changed);
+        layout_status = SUB_LAYOUT_UNSUPPORTED;
+#endif
+    } else {
+        imgs = ass_render_frame(renderer, track, ts, &changed);
+    }
     mp_sub_packer_pack_ass(ctx->packer, &imgs, 1, changed, !converted, format, res);
 
 done:
+    res->layout = layout;
+    res->layout_status = layout_status;
     // mangle_colors() modifies the color field, so copy the thing _before_.
     res = sub_bitmaps_copy(&ctx->copy_cache, res);
+    talloc_free(layout);
 
     if (!converted && res)
         mangle_colors(sd, res);

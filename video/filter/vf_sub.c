@@ -102,7 +102,8 @@ static void vf_sub_process(struct mp_filter *f)
         frame = (struct mp_frame){MP_FRAME_VIDEO, mpi};
     }
 
-    osd_draw_on_image_p(osd, dim, mpi->pts, OSD_DRAW_SUB_FILTER, priv->pool, mpi);
+    osd_draw_on_image_p(osd, dim, mpi->pts, OSD_DRAW_SUB_FILTER,
+                        OSD_RENDER_SUB_FILTER_PRESENTATION, priv->pool, mpi);
 
     mp_pin_in_write(f->ppins[1], frame);
     return;

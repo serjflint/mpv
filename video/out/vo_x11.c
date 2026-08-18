@@ -355,7 +355,9 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
         mp_image_clear(img, 0, 0, img->w, img->h);
     }
 
-    osd_draw_on_image(vo->osd, p->osd, frame->current ? frame->current->pts : 0, 0, img);
+    osd_draw_on_image(vo->osd, p->osd,
+                      frame->current ? frame->current->pts : 0, 0,
+                      OSD_RENDER_PRESENTATION, img);
 
     if (frame->current != p->original_image)
         p->original_image = frame->current;

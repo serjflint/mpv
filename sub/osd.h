@@ -59,6 +59,86 @@ struct sub_bitmap {
     };
 };
 
+struct sub_layout_rect {
+    double x, y, w, h;
+};
+
+#define SUB_LAYOUT_MAX_EVENTS 64
+#define SUB_LAYOUT_MAX_TEXT_BYTES (1024 * 1024)
+#define SUB_LAYOUT_MAX_UNITS 4096
+#define SUB_LAYOUT_MAX_OUTLINES 16384
+#define SUB_LAYOUT_MAX_OUTLINE_POINTS 65536
+#define SUB_LAYOUT_MAX_BITMAP_PIXELS (16 * 1024 * 1024)
+#define SUB_LAYOUT_MAX_INK_BOUNDS 8192
+#define SUB_LAYOUT_MAX_RETAINED_BYTES (1024 * 1024)
+
+struct sub_layout_unit {
+    size_t text_start, text_end;
+    int line;
+    struct sub_layout_rect logical_bounds;
+    struct sub_layout_rect *ink_bounds;
+    int num_ink_bounds;
+};
+
+struct sub_layout_event {
+    char *text;
+    size_t text_length;
+    double start, end;
+    struct sub_layout_unit *units;
+    int num_units;
+    struct sub_layout_rect bitmap_bounds;
+    bool has_bitmap_bounds;
+};
+
+enum sub_layout_unit_mode {
+    SUB_LAYOUT_UNIT_SIMPLE_SCALAR = 0,
+    SUB_LAYOUT_UNIT_HARFBUZZ_CLUSTER,
+};
+
+struct sub_layout {
+    enum sub_layout_unit_mode unit_mode;
+    char *source_format;
+    double subtitle_pts;
+    int space_w, space_h;
+    int space_mt, space_mb, space_ml, space_mr;
+    double space_display_par;
+    struct sub_layout_event *events;
+    int num_events;
+};
+
+enum osd_render_origin {
+    OSD_RENDER_PRESENTATION,
+    OSD_RENDER_SUB_FILTER_PRESENTATION,
+    OSD_RENDER_CAPTURE,
+    OSD_RENDER_INTERMEDIATE,
+    OSD_RENDER_STEREO,
+    OSD_RENDER_PROBE,
+};
+
+enum sub_layout_status {
+    SUB_LAYOUT_NONE = 0,
+    SUB_LAYOUT_OK,
+    SUB_LAYOUT_EMPTY,
+    SUB_LAYOUT_LIMIT_EXCEEDED,
+    SUB_LAYOUT_COLLECTION_FAILED,
+    SUB_LAYOUT_COPY_REJECTED,
+    SUB_LAYOUT_UNSUPPORTED,
+    SUB_LAYOUT_UNSUPPORTED_FORMAT,
+    SUB_LAYOUT_UNSUPPORTED_RENDER_MODE,
+};
+
+struct subtitle_layout_snapshot {
+    uint64_t revision;
+    uint64_t decoder_generation;
+    int64_t playlist_entry_id;
+    int track_id;
+    double video_pts;
+    enum osd_render_origin origin;
+    enum sub_layout_status status;
+    struct sub_layout *layout;
+    struct subtitle_layout_ref *layout_ref;
+};
+
 struct sub_bitmaps {
     // For VO cache state (limited by MAX_OSD_PARTS)
     int render_index;
@@ -83,6 +163,11 @@ struct sub_bitmaps {
     int change_id;  // Incremented on each change (0 is never used)
 
     bool video_color_space; // True if the bitmap is in video color space
+
+    // Optional semantic sidecar from the same subtitle render. It is valid
+    // independently of num_parts and owned by this allocation.
+    struct sub_layout *layout;
+    enum sub_layout_status layout_status;
 };
 
 struct sub_bitmap_list {
@@ -193,7 +278,8 @@ void osd_free(struct osd_state *osd);
 bool osd_query_and_reset_want_redraw(struct osd_state *osd);
 
 void osd_set_text(struct osd_state *osd, const char *text);
-void osd_set_sub(struct osd_state *osd, int index, struct dec_sub *dec_sub);
+void osd_set_sub(struct osd_state *osd, int index, struct dec_sub *dec_sub,
+                 int64_t playlist_entry_id, int track_id);
 
 bool osd_get_render_subs_in_filter(struct osd_state *osd);
 void osd_set_render_subs_in_filter(struct osd_state *osd, bool s);
@@ -217,21 +303,24 @@ enum mp_osd_draw_flags {
 };
 
 void osd_draw(struct osd_state *osd, struct mp_osd_res res,
-              double video_pts, int draw_flags,
+              double video_pts, int draw_flags, enum osd_render_origin origin,
               const bool formats[SUBBITMAP_COUNT],
               void (*cb)(void *ctx, struct sub_bitmaps *imgs), void *cb_ctx);
 
 struct sub_bitmap_list *osd_render(struct osd_state *osd, struct mp_osd_res res,
                                    double video_pts, int draw_flags,
+                                   enum osd_render_origin origin,
                                    const bool formats[SUBBITMAP_COUNT]);
 
 struct mp_image;
 void osd_draw_on_image(struct osd_state *osd, struct mp_osd_res res,
-                       double video_pts, int draw_flags, struct mp_image *dest);
+                       double video_pts, int draw_flags,
+                       enum osd_render_origin origin, struct mp_image *dest);
 
 struct mp_image_pool;
 void osd_draw_on_image_p(struct osd_state *osd, struct mp_osd_res res,
                          double video_pts, int draw_flags,
+                         enum osd_render_origin origin,
                          struct mp_image_pool *pool, struct mp_image *dest);
 
 void osd_resize(struct osd_state *osd, struct mp_osd_res res);
@@ -240,6 +329,13 @@ struct mp_image_params;
 struct mp_osd_res osd_res_from_image_params(const struct mp_image_params *p);
 
 struct mp_osd_res osd_get_vo_res(struct osd_state *osd);
+
+uint64_t osd_get_subtitle_layout_revision(struct osd_state *osd);
+struct subtitle_layout_snapshot *osd_get_subtitle_layout_snapshot(
+    void *parent, struct osd_state *osd);
+void osd_get_subtitle_layout_metadata(
+    struct osd_state *osd, struct subtitle_layout_snapshot *snapshot);
+void osd_clear_subtitle_layout(struct osd_state *osd);
 
 void osd_rescale_bitmaps(struct sub_bitmaps *imgs, int frame_w, int frame_h,
                          struct mp_osd_res res, double compensate_par);

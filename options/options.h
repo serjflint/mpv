@@ -114,6 +114,7 @@ struct mp_subtitle_opts {
     float sub_gauss;
     bool sub_gray;
     bool ass_enabled;
+    bool subtitle_layout;
     float sub_line_spacing;
     bool ass_use_margins;
     bool sub_use_margins;

@@ -1106,7 +1106,9 @@ static void update_osd(d3d_priv *priv)
         priv->osd_cache = mp_draw_sub_alloc(priv, priv->vo->global);
 
     struct sub_bitmap_list *sbs = osd_render(priv->vo->osd, priv->osd_res,
-                                             priv->osd_pts, 0, mp_draw_sub_formats);
+                                             priv->osd_pts, 0,
+                                             OSD_RENDER_PRESENTATION,
+                                             mp_draw_sub_formats);
 
     struct mp_rect act_rc[MAX_OSD_RECTS], mod_rc[64];
     int num_act_rc = 0, num_mod_rc = 0;

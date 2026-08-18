@@ -3431,6 +3431,15 @@ static int mp_property_sub_ass_extradata(void *ctx, struct m_property *prop,
     return M_PROPERTY_NOT_IMPLEMENTED;
 }
 
+static int mp_property_subtitle_layout_revision(void *ctx,
+                                                struct m_property *prop,
+                                                int action, void *arg)
+{
+    MPContext *mpctx = ctx;
+    return m_property_int64_ro(
+        action, arg, osd_get_subtitle_layout_revision(mpctx->osd));
+}
+
 static int mp_property_sub_text(void *ctx, struct m_property *prop,
                                 int action, void *arg)
 {
@@ -4756,6 +4765,8 @@ static const struct m_property mp_properties_base[] = {
     {"secondary-sub-pos", mp_property_sub_pos,
         .priv = (void *)&(const int){1}},
     {"sub-ass-extradata", mp_property_sub_ass_extradata},
+    {"subtitle-layout-revision",
+        mp_property_subtitle_layout_revision},
     {"sub-text", mp_property_sub_text,
         .priv = (void *)&(const int[]){0, SD_TEXT_TYPE_PLAIN}},
     {"secondary-sub-text", mp_property_sub_text,
@@ -4847,7 +4858,8 @@ static const char *const *const mp_event_property_change[] = {
     E(MPV_EVENT_FILE_LOADED, "*"),
     E(MP_EVENT_CHANGE_ALL, "*"),
     E(MP_EVENT_TRACKS_CHANGED, "track-list", "current-tracks"),
-    E(MP_EVENT_TRACK_SWITCHED, "track-list", "current-tracks"),
+    E(MP_EVENT_TRACK_SWITCHED, "track-list", "current-tracks",
+      "subtitle-layout-revision"),
     E(MPV_EVENT_IDLE, "*"),
     E(MPV_EVENT_TICK, "time-pos", "audio-pts", "stream-pos", "avsync",
       "percent-pos", "time-remaining", "playtime-remaining", "playback-time",
@@ -4858,18 +4870,21 @@ static const char *const *const mp_event_property_change[] = {
       "decoder-frame-drop-count", "frame-drop-count", "video-frame-info",
       "vf-metadata", "af-metadata", "sub-start", "sub-end", "secondary-sub-start",
       "secondary-sub-end", "sub-lines", "secondary-sub-lines", "video-out-params",
-      "video-dec-params", "video-params", "deinterlace-active", "video-target-params"),
+      "video-dec-params", "video-params", "deinterlace-active",
+      "video-target-params", "subtitle-layout-revision"),
     E(MP_EVENT_DURATION_UPDATE, "duration"),
     E(MPV_EVENT_VIDEO_RECONFIG, "video-out-params", "video-params",
       "video-format", "video-codec", "video-bitrate", "dwidth", "dheight",
       "width", "height", "container-fps", "aspect", "aspect-name", "vo-configured", "current-vo",
       "video-dec-params", "osd-dimensions", "hwdec", "hwdec-current", "hwdec-interop",
-      "window-id", "track-list", "current-tracks"),
+      "window-id", "track-list", "current-tracks",
+      "subtitle-layout-revision"),
     E(MPV_EVENT_AUDIO_RECONFIG, "audio-format", "audio-codec", "audio-bitrate",
       "samplerate", "channels", "audio", "volume", "volume-gain", "mute",
       "current-ao", "audio-codec-name", "audio-params", "track-list", "current-tracks",
       "audio-out-params", "volume-max", "volume-gain-min", "volume-gain-max", "mixer-active"),
-    E(MPV_EVENT_SEEK, "seeking", "core-idle", "eof-reached"),
+    E(MPV_EVENT_SEEK, "seeking", "core-idle", "eof-reached",
+      "subtitle-layout-revision"),
     E(MPV_EVENT_PLAYBACK_RESTART, "seeking", "core-idle", "eof-reached"),
     E(MP_EVENT_METADATA_UPDATE, "metadata", "filtered-metadata", "media-title"),
     E(MP_EVENT_CHAPTER_CHANGE, "chapter", "chapter-metadata"),
@@ -4878,7 +4893,7 @@ static const char *const *const mp_event_property_change[] = {
       "demuxer-cache-time", "cache-buffering-state", "cache-speed",
       "demuxer-cache-state"),
     E(MP_EVENT_WIN_RESIZE, "current-window-scale", "osd-width", "osd-height",
-      "osd-par", "osd-dimensions"),
+      "osd-par", "osd-dimensions", "subtitle-layout-revision"),
     E(MP_EVENT_WIN_STATE, "display-names", "display-fps", "display-width",
       "display-height"),
     E(MP_EVENT_WIN_STATE2, "display-hidpi-scale"),
@@ -5539,6 +5554,256 @@ static void cmd_osd_overlay(void *p)
     }
 
     mp_wakeup_core(mpctx);
+}
+
+#if HAVE_LIBASS_LAYOUT
+static void node_array_add_string(struct mpv_node *array, const char *value)
+{
+    struct mpv_node *entry = node_array_add(array, MPV_FORMAT_NONE);
+    entry->format = MPV_FORMAT_STRING;
+    entry->u.string = talloc_strdup(array->u.list, value);
+}
+#endif
+
+static void node_add_layout_rect(struct mpv_node *map, const char *key,
+                                 struct sub_layout_rect rect)
+{
+    struct mpv_node *out = node_map_add(map, key, MPV_FORMAT_NODE_MAP);
+    node_map_add_double(out, "x", rect.x);
+    node_map_add_double(out, "y", rect.y);
+    node_map_add_double(out, "w", rect.w);
+    node_map_add_double(out, "h", rect.h);
+}
+
+static void node_array_add_layout_rect(struct mpv_node *array,
+                                       struct sub_layout_rect rect)
+{
+    struct mpv_node *out = node_array_add(array, MPV_FORMAT_NODE_MAP);
+    node_map_add_double(out, "x", rect.x);
+    node_map_add_double(out, "y", rect.y);
+    node_map_add_double(out, "w", rect.w);
+    node_map_add_double(out, "h", rect.h);
+}
+
+static const char *subtitle_layout_origin_name(enum osd_render_origin origin)
+{
+    switch (origin) {
+    case OSD_RENDER_PRESENTATION: return "output-render";
+    case OSD_RENDER_SUB_FILTER_PRESENTATION: return "sub-filter-render";
+    case OSD_RENDER_CAPTURE: return "capture";
+    case OSD_RENDER_INTERMEDIATE: return "intermediate";
+    case OSD_RENDER_STEREO: return "stereo";
+    case OSD_RENDER_PROBE: return "probe";
+    }
+    return "unknown";
+}
+
+static const char *subtitle_layout_status_name(enum sub_layout_status status)
+{
+    switch (status) {
+    case SUB_LAYOUT_NONE: return "no-authoritative-render";
+    case SUB_LAYOUT_OK: return "ok";
+    case SUB_LAYOUT_EMPTY: return "empty";
+    case SUB_LAYOUT_LIMIT_EXCEEDED: return "limit-exceeded";
+    case SUB_LAYOUT_COLLECTION_FAILED: return "collection-failed";
+    case SUB_LAYOUT_COPY_REJECTED: return "collection-failed";
+    case SUB_LAYOUT_UNSUPPORTED: return "unsupported-build";
+    case SUB_LAYOUT_UNSUPPORTED_FORMAT: return "unsupported-format";
+    case SUB_LAYOUT_UNSUPPORTED_RENDER_MODE: return "unsupported-render-mode";
+    }
+    return "unknown";
+}
+
+static bool subtitle_layout_snapshot_is_current(
+    MPContext *mpctx, struct subtitle_layout_snapshot *snapshot)
+{
+    struct track *track = mpctx->current_track[0][STREAM_SUB];
+    int64_t playlist_entry_id = mpctx->playing ? mpctx->playing->id : -1;
+    return snapshot->layout && track &&
+           track->user_tid == snapshot->track_id &&
+           playlist_entry_id == snapshot->playlist_entry_id;
+}
+
+static void cmd_subtitle_layout_valid(void *p)
+{
+    struct mp_cmd_ctx *cmd = p;
+    MPContext *mpctx = cmd->mpctx;
+    struct subtitle_layout_snapshot snapshot;
+    osd_get_subtitle_layout_metadata(mpctx->osd, &snapshot);
+    bool valid = subtitle_layout_snapshot_is_current(mpctx, &snapshot);
+    if (valid) {
+        char snapshot_id[96];
+        snprintf(snapshot_id, sizeof(snapshot_id), "g%" PRIu64 "-r%" PRIu64,
+                 snapshot.decoder_generation, snapshot.revision);
+        valid = strcmp(snapshot_id, cmd->args[0].v.s) == 0;
+    }
+    cmd->result = (struct mpv_node) {
+        .format = MPV_FORMAT_FLAG,
+        .u.flag = valid,
+    };
+}
+
+static void cmd_subtitle_layout(void *p)
+{
+    struct mp_cmd_ctx *cmd = p;
+    MPContext *mpctx = cmd->mpctx;
+    struct mpv_node *root = &cmd->result;
+    node_init(root, MPV_FORMAT_NODE_MAP, NULL);
+
+#if HAVE_LIBASS_LAYOUT
+    struct mpv_node *capabilities =
+        node_map_add(root, "capabilities", MPV_FORMAT_NODE_ARRAY);
+    node_array_add_string(capabilities, "events");
+    node_array_add_string(capabilities, "unit-logical-rects");
+    node_array_add_string(capabilities, "unit-ink-outline-rects");
+    node_array_add_string(capabilities, "event-bitmap-bounds");
+    struct mpv_node *limits =
+        node_map_add(root, "limits", MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(limits, "max_events", SUB_LAYOUT_MAX_EVENTS);
+    node_map_add_int64(limits, "max_text_bytes", SUB_LAYOUT_MAX_TEXT_BYTES);
+    node_map_add_int64(limits, "max_units", SUB_LAYOUT_MAX_UNITS);
+    node_map_add_int64(limits, "max_outlines", SUB_LAYOUT_MAX_OUTLINES);
+    node_map_add_int64(limits, "max_outline_points",
+                       SUB_LAYOUT_MAX_OUTLINE_POINTS);
+    node_map_add_int64(limits, "max_bitmap_pixels",
+                       SUB_LAYOUT_MAX_BITMAP_PIXELS);
+    node_map_add_int64(limits, "max_ink_rects", SUB_LAYOUT_MAX_INK_BOUNDS);
+    node_map_add_int64(limits, "max_retained_bytes",
+                       SUB_LAYOUT_MAX_RETAINED_BYTES);
+#else
+    node_map_add(root, "capabilities", MPV_FORMAT_NODE_ARRAY);
+    node_map_add(root, "limits", MPV_FORMAT_NODE_MAP);
+#endif
+
+    if (!mpctx->opts->subs_rend->subtitle_layout) {
+        node_map_add_flag(root, "available", false);
+        node_map_add_string(root, "status", "disabled");
+        node_map_add_int64(root, "revision",
+                           osd_get_subtitle_layout_revision(mpctx->osd));
+        return;
+    }
+
+#if !HAVE_LIBASS_LAYOUT
+    node_map_add_flag(root, "available", false);
+    node_map_add_string(root, "status", "unsupported-build");
+    node_map_add_int64(root, "revision",
+                       osd_get_subtitle_layout_revision(mpctx->osd));
+    return;
+#else
+    struct track *track = mpctx->current_track[0][STREAM_SUB];
+    if (track && track->d_sub && !sub_uses_libass(track->d_sub)) {
+        node_map_add_flag(root, "available", false);
+        node_map_add_string(root, "status", "unsupported-format");
+        node_map_add_int64(root, "revision",
+                           osd_get_subtitle_layout_revision(mpctx->osd));
+        return;
+    }
+#endif
+
+    struct subtitle_layout_snapshot *snapshot =
+        osd_get_subtitle_layout_snapshot(NULL, mpctx->osd);
+    if (!snapshot->layout) {
+        node_map_add_flag(root, "available", false);
+        node_map_add_string(root, "status",
+                            subtitle_layout_status_name(snapshot->status));
+        node_map_add_int64(root, "revision", snapshot->revision);
+        talloc_free(snapshot);
+        return;
+    }
+
+    const struct sub_layout *layout = snapshot->layout;
+    if (!subtitle_layout_snapshot_is_current(mpctx, snapshot)) {
+        talloc_free(snapshot);
+        node_map_add_flag(root, "available", false);
+        node_map_add_string(root, "status", "stale-identity");
+        node_map_add_int64(root, "revision",
+            osd_get_subtitle_layout_revision(mpctx->osd));
+        return;
+    }
+    node_map_add_flag(root, "available", true);
+    node_map_add_string(root, "status", "ok");
+    node_map_add_int64(root, "revision", snapshot->revision);
+    char snapshot_id[96];
+    snprintf(snapshot_id, sizeof(snapshot_id), "g%" PRIu64 "-r%" PRIu64,
+             snapshot->decoder_generation, snapshot->revision);
+    node_map_add_string(root, "snapshot_id", snapshot_id);
+
+    struct mpv_node *media = node_map_add(root, "media", MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(media, "playlist_entry_id", snapshot->playlist_entry_id);
+
+    struct mpv_node *track_node =
+        node_map_add(root, "track", MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(track_node, "id", snapshot->track_id);
+    node_map_add_int64(track_node, "decoder_generation",
+                       snapshot->decoder_generation);
+    node_map_add_string(track_node, "format", layout->source_format);
+    node_map_add_string(track_node, "layout_engine", "libass");
+    node_map_add_string(track_node, "layout_unit_mode",
+        layout->unit_mode == SUB_LAYOUT_UNIT_SIMPLE_SCALAR
+        ? "simple-scalar" : "harfbuzz-cluster");
+
+    struct mpv_node *time = node_map_add(root, "time", MPV_FORMAT_NODE_MAP);
+    node_map_add_double(time, "render_video_pts", snapshot->video_pts);
+    node_map_add_double(time, "render_subtitle_pts", layout->subtitle_pts);
+    node_map_add_string(time, "event_domain", "subtitle");
+
+    struct mpv_node *space = node_map_add(root, "space", MPV_FORMAT_NODE_MAP);
+    node_map_add_string(space, "name", "osd");
+    node_map_add_int64(space, "width", layout->space_w);
+    node_map_add_int64(space, "height", layout->space_h);
+    node_map_add_int64(space, "margin_top", layout->space_mt);
+    node_map_add_int64(space, "margin_bottom", layout->space_mb);
+    node_map_add_int64(space, "margin_left", layout->space_ml);
+    node_map_add_int64(space, "margin_right", layout->space_mr);
+    node_map_add_double(space, "display_par", layout->space_display_par);
+    node_map_add_string(space, "rect_semantics", "half-open");
+    node_map_add_string(space, "render_origin",
+                        subtitle_layout_origin_name(snapshot->origin));
+
+    struct mpv_node *events =
+        node_map_add(root, "events", MPV_FORMAT_NODE_ARRAY);
+    for (int n = 0; n < layout->num_events; n++) {
+        const struct sub_layout_event *event = &layout->events[n];
+        struct mpv_node *event_node =
+            node_array_add(events, MPV_FORMAT_NODE_MAP);
+        char event_id[32];
+        snprintf(event_id, sizeof(event_id), "e%d", n);
+        node_map_add_string(event_node, "id", event_id);
+        node_map_add_int64(event_node, "order", n);
+        node_map_add_double(event_node, "start", event->start);
+        if (event->end == MP_NOPTS_VALUE)
+            node_map_add(event_node, "end", MPV_FORMAT_NONE);
+        else
+            node_map_add_double(event_node, "end", event->end);
+        node_map_add_bstr(event_node, "text",
+                          (bstr){event->text, event->text_length});
+        node_map_add_string(event_node, "text_index_unit", "utf8-byte");
+
+        struct mpv_node *units =
+            node_map_add(event_node, "units", MPV_FORMAT_NODE_ARRAY);
+        for (int c = 0; c < event->num_units; c++) {
+            const struct sub_layout_unit *unit = &event->units[c];
+            struct mpv_node *unit_node =
+                node_array_add(units, MPV_FORMAT_NODE_MAP);
+            node_map_add_int64(unit_node, "start", unit->text_start);
+            node_map_add_int64(unit_node, "end", unit->text_end);
+            node_map_add_int64(unit_node, "line", unit->line);
+            struct mpv_node *logical = node_map_add(
+                unit_node, "logical_rects", MPV_FORMAT_NODE_ARRAY);
+            node_array_add_layout_rect(logical, unit->logical_bounds);
+            struct mpv_node *ink = node_map_add(
+                unit_node, "ink_rects", MPV_FORMAT_NODE_ARRAY);
+            for (int r = 0; r < unit->num_ink_bounds; r++)
+                node_array_add_layout_rect(ink, unit->ink_bounds[r]);
+        }
+        if (event->has_bitmap_bounds) {
+            node_add_layout_rect(event_node, "bitmap_bounds",
+                                 event->bitmap_bounds);
+        } else {
+            node_map_add(event_node, "bitmap_bounds", MPV_FORMAT_NONE);
+        }
+    }
+    talloc_free(snapshot);
 }
 
 static struct track *find_track_with_url(struct MPContext *mpctx, int type, const char *url)
@@ -7906,7 +8171,20 @@ const struct mp_cmd_def mp_cmds[] = {
         },
         .is_noisy = true,
     },
-
+    { "subtitle-layout", cmd_subtitle_layout,
+        {
+            {"track", OPT_CHOICE(v.i, {"primary", 0}), OPTDEF_INT(0),
+                .flags = MP_CMD_OPT_ARG},
+        },
+        .is_noisy = true,
+    },
+    { "subtitle-layout-valid", cmd_subtitle_layout_valid,
+        {
+            {"snapshot_id", OPT_STRING(v.s), OPTDEF_STR(""),
+                .flags = MP_CMD_OPT_ARG},
+        },
+        .is_noisy = true,
+    },
     { "write-watch-later-config", cmd_write_watch_later_config },
     { "delete-watch-later-config", cmd_delete_watch_later_config,
         {{"filename", OPT_STRING(v.s), .flags = MP_CMD_OPT_ARG} }},
@@ -8241,6 +8519,7 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
         mp_update_logging(mpctx, false);
 
     if (flags & (UPDATE_OSD | UPDATE_SUB_FILT | UPDATE_SUB_HARD)) {
+        osd_clear_subtitle_layout(mpctx->osd);
         for (int n = 0; n < num_ptracks[STREAM_SUB]; n++) {
             struct track *track = mpctx->current_track[n][STREAM_SUB];
             struct dec_sub *sub = track ? track->d_sub : NULL;
