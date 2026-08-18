@@ -298,14 +298,13 @@ libass_layout = cc.links('''
             .struct_size = sizeof(ASS_RenderRequest),
             .layout = &layout_request,
         };
-        ASS_RenderResult result = {.struct_size = sizeof(ASS_RenderResult)};
         ASS_LayoutEvent event = {.has_duration = 0, .units = 0};
         ASS_LayoutUnit unit = {.text_start = 0, .logical_bounds = {0}};
         ASS_LayoutOutline outline = {.point_count = 0, .segment_count = 0};
         if (event.units || unit.fill || outline.points)
             return 1;
-        ass_render_frame2(0, &request, &result);
-        return 0;
+        const ASS_RenderResult *result = ass_render_frame2(0, &request);
+        return result && result->layout_status == ASS_LAYOUT_OK;
     }
 ''', name: 'compatible libass subtitle layout API', dependencies: libass)
 features += {'libass-layout': libass_layout}

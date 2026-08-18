@@ -987,24 +987,29 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
                 .flags = ASS_RENDER_DETECT_CHANGE,
                 .layout = &limits,
             };
-            ASS_RenderResult result = {.struct_size = sizeof(result)};
-            int api_status = ass_render_frame2(renderer, &request, &result);
-            imgs = result.images;
-            changed = result.change;
-            if (api_status < 0 || result.status != ASS_RENDER_OK) {
+            const ASS_RenderResult *result = ass_render_frame2(renderer, &request);
+            if (!result) {
+                imgs = NULL;
+                changed = 2;
                 layout_status = SUB_LAYOUT_COLLECTION_FAILED;
-            } else if (result.struct_size <
-                       ASS_FIELD_END(ASS_RenderResult, layout_status)) {
-                layout_status = SUB_LAYOUT_UNSUPPORTED;
-            } else if (result.layout_status == ASS_LAYOUT_OK) {
-                layout = build_sub_layout(result.layout, dim, ts,
-                                          sd->codec->codec, &layout_status);
-            } else if (result.layout_status == ASS_LAYOUT_EMPTY) {
-                layout_status = SUB_LAYOUT_EMPTY;
-            } else if (result.layout_status == ASS_LAYOUT_LIMIT_EXCEEDED) {
-                layout_status = SUB_LAYOUT_LIMIT_EXCEEDED;
             } else {
-                layout_status = SUB_LAYOUT_COLLECTION_FAILED;
+                imgs = result->images;
+                changed = result->change;
+                if (result->status != ASS_RENDER_OK) {
+                    layout_status = SUB_LAYOUT_COLLECTION_FAILED;
+                } else if (result->struct_size <
+                           ASS_FIELD_END(ASS_RenderResult, layout_status)) {
+                    layout_status = SUB_LAYOUT_UNSUPPORTED;
+                } else if (result->layout_status == ASS_LAYOUT_OK) {
+                    layout = build_sub_layout(result->layout, dim, ts,
+                                              sd->codec->codec, &layout_status);
+                } else if (result->layout_status == ASS_LAYOUT_EMPTY) {
+                    layout_status = SUB_LAYOUT_EMPTY;
+                } else if (result->layout_status == ASS_LAYOUT_LIMIT_EXCEEDED) {
+                    layout_status = SUB_LAYOUT_LIMIT_EXCEEDED;
+                } else {
+                    layout_status = SUB_LAYOUT_COLLECTION_FAILED;
+                }
             }
         }
 #else
